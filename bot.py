@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-import httpx
+from openai import AsyncOpenAI
 
 from telegram import (Update, InlineKeyboardButton, InlineKeyboardMarkup,
                       ReplyKeyboardMarkup, KeyboardButton)
@@ -20,22 +20,12 @@ from telegram.ext import (
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 _ADMIN_TEXT = os.getenv("TRIVEX_ADMIN_ID", "").strip()
 ADMIN_ID = int(_ADMIN_TEXT) if _ADMIN_TEXT.isdigit() else None
-_REFERRAL_CHANNEL_TEXT = os.getenv("TRIVEX_REFERRAL_CHANNEL_ID", "@TRIVEX_777").strip()
+_REFERRAL_CHANNEL_TEXT = os.getenv("TRIVEX_REFERRAL_CHANNEL_ID", "").strip()
 REFERRAL_CHANNEL_ID = int(_REFERRAL_CHANNEL_TEXT) if _REFERRAL_CHANNEL_TEXT.lstrip("-").isdigit() else _REFERRAL_CHANNEL_TEXT or None
 DB_PATH = os.getenv("TRIVEX_DB_PATH", "trivex_academy.sqlite3")
-TRIVEX_GROUP_URL = os.getenv("TRIVEX_GROUP_URL", "https://t.me/TRIVEX_7777").strip()
-TRIVEX_CHANNEL_URL = os.getenv("TRIVEX_CHANNEL_URL", "https://t.me/TRIVEX_777").strip()
-TRIVEX_NEWS_CHANNEL_ID = os.getenv("TRIVEX_NEWS_CHANNEL_ID", "@TRIVEX_777").strip()
-CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-CLOUDFLARE_MODEL = os.getenv(
-    "CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct"
-).strip()
-CLOUDFLARE_API_URL = (
-    f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}"
-    f"/ai/run/{CLOUDFLARE_MODEL}"
-    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_MODEL else ""
-)
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
@@ -288,7 +278,7 @@ def main_menu(user_id=None):
         rows.append([KeyboardButton("🛠 پنل مدیریت", style="danger")])
     return ReplyKeyboardMarkup(
         rows, resize_keyboard=True, is_persistent=True,
-        input_field_placeholder="یکی از بخش‌های TRIVEX را انتخاب کن…",
+        input_field_placeholder="یکی از بخش‌های TRIVE را انتخاب کن…",
     )
 
 
@@ -654,99 +644,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text(
             "🔷 به TRIVEX Academy خوش آمدی!\n\nیاد بگیر، تحلیل کن و مدیریت ریسک را جدی بگیر.\n\n"
             "از منوی زیر یکی از بخش‌ها را انتخاب کن.\n\n"
-            f"👥 گروه رسمی: {TRIVEX_GROUP_URL}\n📢 کانال اخبار: {TRIVEX_CHANNEL_URL}",
+            "📢 کانال رسمی: https://t.me/TRIVEX_7777",
             reply_markup=main_menu(user.id if user else None),
-        )
-        await msg.reply_text(
-            "دسترسی سریع به جامعه TRIVEX:",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("👥 ورود به گروه TRIVEX", url=TRIVEX_GROUP_URL)],
-                [InlineKeyboardButton("📢 مشاهده اخبار کانال", url=TRIVEX_CHANNEL_URL)],
-            ]),
-        )
-
-
-async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin-only live configuration check without exposing credentials."""
-    user, msg = update.effective_user, update.effective_message
-    if not user or not msg:
-        return
-    if not is_admin(user.id):
-        await msg.reply_text("⛔ این دستور مخصوص مدیر است.")
-        return
-    checks = []
-    checks.append(("توکن تلگرام", bool(TOKEN)))
-    checks.append(("شناسه مدیر", ADMIN_ID is not None))
-    checks.append(("دستیار Cloudflare", bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)))
-    try:
-        with db_connect() as conn:
-            conn.execute("SELECT 1").fetchone()
-        checks.append(("اتصال دیتابیس", True))
-    except sqlite3.Error:
-        log.exception("Database health check failed")
-        checks.append(("اتصال دیتابیس", False))
-    try:
-        member = await context.bot.get_chat_member(
-            chat_id=REFERRAL_CHANNEL_ID, user_id=context.bot.id
-        )
-        is_admin_member = getattr(member, "status", "") in ("administrator", "creator")
-        can_invite = getattr(member, "status", "") == "creator" or bool(
-            getattr(member, "can_invite_users", False)
-        )
-        can_post = getattr(member, "status", "") == "creator" or bool(
-            getattr(member, "can_post_messages", False)
-        )
-        checks.append(("ادمین کانال بودن ربات", is_admin_member))
-        checks.append(("دسترسی دعوت اعضا", can_invite))
-        checks.append(("دسترسی انتشار خبر", can_post))
-    except TelegramError:
-        log.exception("Channel permission health check failed")
-        checks.extend([
-            ("دسترسی کانال", False),
-            ("دعوت اعضا / انتشار خبر", False),
-        ])
-    lines = ["🩺 گزارش سلامت TRIVEX", ""]
-    lines.extend(("✅ " if ok else "❌ ") + label for label, ok in checks)
-    lines.extend([
-        "", f"گروه: {TRIVEX_GROUP_URL}", f"کانال: {TRIVEX_CHANNEL_URL}",
-        "", "این گزارش هیچ توکن یا کلید محرمانه‌ای نمایش نمی‌دهد."
-    ])
-    await msg.reply_text("\n".join(lines), disable_web_page_preview=True)
-
-
-async def news_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Publish an admin-authored text announcement to the configured news channel."""
-    user, msg = update.effective_user, update.effective_message
-    if not user or not msg:
-        return
-    if not is_admin(user.id):
-        await msg.reply_text("⛔ فقط مدیر می‌تواند در کانال اخبار پست منتشر کند.")
-        return
-    raw_text = msg.text or ""
-    body = raw_text.partition(" ")[2].strip()
-    if not body:
-        await msg.reply_text(
-            "📰 برای انتشار خبر، متن را بعد از دستور بنویس:\n/news متن خبر شما\n\n"
-            "برای انتشار عکس یا ویدیو، پست را مستقیماً در کانال منتشر کن."
-        )
-        return
-    if len(body) > 4000:
-        await msg.reply_text("متن خبر بیش از حد طولانی است؛ آن را کوتاه‌تر کن (حداکثر ۴۰۰۰ نویسه).")
-        return
-    if not TRIVEX_NEWS_CHANNEL_ID:
-        await msg.reply_text("⚠️ شناسه کانال اخبار در TRIVEX_NEWS_CHANNEL_ID تنظیم نشده است.")
-        return
-    try:
-        posted = await context.bot.send_message(
-            chat_id=TRIVEX_NEWS_CHANNEL_ID,
-            text=f"📢 اخبار TRIVEX\n\n{body}\n\n━━━━━━━━━━━━\n🌐 {TRIVEX_GROUP_URL}",
-            disable_web_page_preview=True,
-        )
-        await msg.reply_text(f"✅ خبر با موفقیت در کانال منتشر شد. شناسه پیام: {posted.message_id}")
-    except TelegramError:
-        log.exception("Admin news publication failed")
-        await msg.reply_text(
-            "❌ انتشار خبر انجام نشد. بررسی کن ربات در کانال ادمین باشد و دسترسی Post Messages داشته باشد."
         )
 
 
@@ -756,7 +655,6 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text(
             "📖 راهنمای TRIVEX Academy\n\n"
             "/start — منوی اصلی\n/help — راهنما\n/lessons — فهرست آرشیو\n"
-            "/news متن خبر — انتشار خبر در کانال (فقط مدیر)\n/status — بررسی سلامت ربات (فقط مدیر)\n"
             "/get 1 — دریافت همه پیام‌های درس ۱ (در پیوی ربات)\n\n"
             "دستورهای مخصوص مدیر:\nروی پیام Reply کن و «سیو 1» یا /save 1 بفرست.\n"
             "برای پیام‌های ادامه همان درس، همین دستور را با همان شماره تکرار کن.\n"
@@ -1267,10 +1165,9 @@ async def answer_with_ai(update: Update, context: ContextTypes.DEFAULT_TYPE, pro
     msg, user = update.effective_message, update.effective_user
     if not msg or not user:
         return
-    if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+    if openai_client is None:
         await msg.reply_text(
-            "⚠️ دستیار هوشمند هنوز فعال نشده است. مدیر باید "
-            "CLOUDFLARE_ACCOUNT_ID و CLOUDFLARE_API_TOKEN را در Variables سرویس Railway تنظیم کند.",
+            "⚠️ دستیار هوشمند هنوز فعال نشده است. مدیر باید متغیر OPENAI_API_KEY را در Railway تنظیم کند.",
             reply_markup=main_menu(user.id),
         )
         return
@@ -1280,58 +1177,25 @@ async def answer_with_ai(update: Update, context: ContextTypes.DEFAULT_TYPE, pro
     await context.bot.send_chat_action(chat_id=msg.chat_id, action="typing")
     try:
         history = load_ai_history(user.id)
-        messages = [{"role": "system", "content": AI_SYSTEM_PROMPT}]
-        messages.extend(
-            {"role": item["role"], "content": item["content"]}
-            for item in history
-            if item["role"] in ("user", "assistant")
+        response = await openai_client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=[{"role": "system", "content": AI_SYSTEM_PROMPT}, *history,
+                      {"role": "user", "content": prompt}],
+            temperature=0.5,
+            max_tokens=900,
         )
-        messages.append({"role": "user", "content": prompt})
-        headers = {
-            "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "messages": messages,
-            "temperature": 0.5,
-            "max_tokens": 900,
-        }
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
-            response = await client.post(CLOUDFLARE_API_URL, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
-        if not data.get("success", False):
-            errors = data.get("errors") or []
-            error_code = errors[0].get("code") if errors and isinstance(errors[0], dict) else "unknown"
-            log.error("Cloudflare Workers AI returned an unsuccessful response (code=%s)", error_code)
-            raise RuntimeError("Cloudflare Workers AI request was unsuccessful")
-        result = data.get("result") or {}
-        answer = (result.get("response") or "").strip()
+        answer = (response.choices[0].message.content or "").strip()
         if not answer:
             answer = "نتونستم پاسخ مناسبی تولید کنم؛ لطفاً سؤال رو دوباره بفرست."
         save_ai_message(user.id, "user", prompt)
         save_ai_message(user.id, "assistant", answer)
+        # Telegram messages have a 4096-character limit.
         for start in range(0, len(answer), 3900):
             await msg.reply_text(answer[start:start + 3900])
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        log.error("Cloudflare Workers AI HTTP error: %s", status)
-        if status in (401, 403):
-            detail = "دسترسی توکن Cloudflare کافی نیست یا توکن نامعتبر است."
-        elif status == 404:
-            detail = "مدل انتخاب‌شده در Workers AI پیدا نشد؛ مقدار CLOUDFLARE_MODEL را بررسی کنید."
-        elif status == 429:
-            detail = "سهمیه یا محدودیت درخواست Workers AI موقتاً پر شده است."
-        else:
-            detail = "سرویس Cloudflare موقتاً پاسخ مناسب نداد."
-        await msg.reply_text(
-            f"❌ خطا در اتصال دستیار: {detail}",
-            reply_markup=back_keyboard(),
-        )
     except Exception as exc:
-        log.error("Cloudflare Workers AI request failed: %s", type(exc).__name__)
+        log.error("AI request failed: %s", type(exc).__name__)
         await msg.reply_text(
-            "❌ فعلاً در اتصال به دستیار هوشمند مشکلی پیش اومده. تنظیمات Cloudflare در Railway را بررسی کن و دوباره تلاش کن.",
+            "❌ فعلاً در اتصال به دستیار هوشمند مشکلی پیش اومده. چند دقیقه بعد دوباره امتحان کن.",
             reply_markup=back_keyboard(),
         )
 
@@ -1361,6 +1225,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     if not msg or not msg.text:
         return
+
     # Keep the bot silent in groups, supergroups, and channels unless a
     # dedicated command handler explicitly handles the message. This handler
     # is for private-chat conversations and must not auto-reply to ordinary
@@ -1499,8 +1364,8 @@ async def handle_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["waiting_for_ai"] = True
         context.user_data.pop("waiting_for_support_question", None)
         context.user_data["waiting_for_risk"] = False
-        if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
-            await query.message.reply_text("⚠️ دستیار هوشمند هنوز فعال نشده؛ مدیر باید CLOUDFLARE_ACCOUNT_ID و CLOUDFLARE_API_TOKEN را در Railway تنظیم کند.", reply_markup=back_keyboard())
+        if openai_client is None:
+            await query.message.reply_text("⚠️ دستیار هوشمند هنوز فعال نشده؛ مدیر باید OPENAI_API_KEY را در Railway تنظیم کند.", reply_markup=back_keyboard())
         else:
             await query.message.reply_text(
                 "🤖 دستیار هوشمند TRIVE فعال شد!\n\n"
@@ -1752,11 +1617,7 @@ def main():
         raise RuntimeError("متغیر TELEGRAM_BOT_TOKEN در Railway تنظیم نشده است.")
     if ADMIN_ID is None:
         log.warning("TRIVEX_ADMIN_ID تنظیم نشده یا عددی نیست؛ دستورهای مدیر کار نمی‌کنند.")
-    db_parent = os.path.dirname(os.path.abspath(DB_PATH))
-    os.makedirs(db_parent, exist_ok=True)
     init_db()
-    if not TRIVEX_NEWS_CHANNEL_ID:
-        log.warning("TRIVEX_NEWS_CHANNEL_ID is empty; /news publishing is disabled.")
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel_command))
@@ -1770,8 +1631,6 @@ def main():
     app.add_handler(CommandHandler("get", get_lesson_command))
     app.add_handler(CommandHandler("delete", delete_lesson_command))
     app.add_handler(CommandHandler("admin", admin_command))
-    app.add_handler(CommandHandler("news", news_command))
-    app.add_handler(CommandHandler("status", status_command))
     app.add_handler(CallbackQueryHandler(handle_buttons))
     app.add_handler(ChatMemberHandler(track_referral_channel_member, ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.Regex(r"^\s*سیو\s+[0-9۰-۹٠-٩]+\s*$"), save_persian_command))
